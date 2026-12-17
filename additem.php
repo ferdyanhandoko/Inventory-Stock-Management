@@ -1,126 +1,153 @@
 <?php
 session_start();
-include 'koneksi.php';
+require_once __DIR__ . '/koneksi.php';
+require_once __DIR__ . '/inc/layout.php';
 
 if (!isset($_SESSION['id_user'])) {
     header("Location: login.php");
     exit();
 }
 
-$id_user = $_SESSION['id_user'];
+$id_user = (int) $_SESSION['id_user'];
 $success = '';
-$error = '';
+$error   = '';
+$old     = ['nama_barang' => '', 'kategori' => '', 'jumlah_barang' => '', 'satuan' => ''];
 
-if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-    $nama_barang = trim($_POST['nama_barang']);
-    $kategori = trim($_POST['kategori']);
-    $jumlah_barang = intval($_POST['jumlah_barang']);
-    $satuan = trim($_POST['satuan']);
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $old['nama_barang']   = trim($_POST['nama_barang'] ?? '');
+    $old['kategori']      = trim($_POST['kategori'] ?? '');
+    $old['jumlah_barang'] = trim($_POST['jumlah_barang'] ?? '');
+    $old['satuan']        = trim($_POST['satuan'] ?? '');
 
-    if (!empty($nama_barang) && !empty($kategori) && !empty($satuan) && $jumlah_barang >= 0) {
-        $stmt = $conn->prepare("INSERT INTO stock (Nama_Barang, Kategori, Jumlah_Barang, Satuan, ID_User, Tanggal_Pembaruan)
-                                VALUES (?, ?, ?, ?, ?, NOW())");
-        $stmt->bind_param("ssisi", $nama_barang, $kategori, $jumlah_barang, $satuan, $id_user);
+    $jumlah = filter_var($old['jumlah_barang'], FILTER_VALIDATE_INT, [
+        'options' => ['min_range' => 0],
+    ]);
+
+    if ($old['nama_barang'] === '' || $old['kategori'] === '' || $old['satuan'] === '' || $jumlah === false) {
+        $error = 'Please fill in every field with a valid quantity.';
+    } else {
+        $stmt = $conn->prepare(
+            "INSERT INTO stock (Nama_Barang, Kategori, Jumlah_Barang, Satuan, ID_User, Tanggal_Pembaruan)
+             VALUES (?, ?, ?, ?, ?, NOW())"
+        );
+        $stmt->bind_param("ssisi", $old['nama_barang'], $old['kategori'], $jumlah, $old['satuan'], $id_user);
 
         if ($stmt->execute()) {
-            $success = "Barang berhasil ditambahkan!";
+            $success = '“' . $old['nama_barang'] . '” was added to your inventory.';
+            $old = ['nama_barang' => '', 'kategori' => '', 'jumlah_barang' => '', 'satuan' => ''];
         } else {
-            $error = "Gagal menambah barang. Silakan coba lagi.";
+            $error = 'Could not add the item. Please try again.';
         }
-
         $stmt->close();
-    } else {
-        $error = "Harap isi semua field dengan benar.";
     }
 }
+
+/* Suggestions for category / unit so typing is faster */
+function distinct_values(mysqli $conn, string $column, int $id_user): array
+{
+    $stmt = $conn->prepare("SELECT DISTINCT $column FROM stock WHERE ID_User = ? ORDER BY $column ASC LIMIT 40");
+    $stmt->bind_param('i', $id_user);
+    $stmt->execute();
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    return array_column($rows, $column);
+}
+
+$categories = distinct_values($conn, 'Kategori', $id_user);
+$units      = distinct_values($conn, 'Satuan', $id_user);
+
+$photoQuery = $conn->prepare("SELECT Picture FROM user WHERE ID_User = ?");
+$photoQuery->bind_param('i', $id_user);
+$photoQuery->execute();
+$pic = $photoQuery->get_result()->fetch_assoc()['Picture'] ?? '';
+$photoQuery->close();
+
+$PAGE = [
+    'title'    => 'Add Item',
+    'active'   => 'additem.php',
+    'heading'  => 'Add new item',
+    'sub'      => 'Create a stock entry. You can adjust the quantity later from Update Stock.',
+    'username' => $_SESSION['username'] ?? 'User',
+    'photo'    => $pic ? 'picture/' . $pic : 'picture/default.png',
+    'actions'  => '<a class="btn btn-ghost" href="inventory.php">' . icon('inventory') . 'View inventory</a>',
+];
+
+render_head($PAGE);
 ?>
 
-<html>
+<div class="form-layout">
+    <section class="card form-card rise">
+        <?php if ($success): ?>
+            <div class="alert alert-ok" role="status"><?= icon('check') ?><span><?= e($success) ?></span></div>
+        <?php elseif ($error): ?>
+            <div class="alert alert-err" role="alert"><?= icon('alert') ?><span><?= e($error) ?></span></div>
+        <?php endif; ?>
 
-<head>
-    <title>SIGMA - Add Item</title>
-    <link rel="stylesheet" href="additem.css">
-</head>
+        <form method="POST" action="additem.php" class="item-form" novalidate>
+            <div class="field">
+                <label for="nama_barang">Item name</label>
+                <input class="input" type="text" id="nama_barang" name="nama_barang"
+                       value="<?= e($old['nama_barang']) ?>" placeholder="e.g. Arabica Coffee Beans"
+                       maxlength="120" required>
+            </div>
 
-<body>
-    <header>
-        <?php include 'header.php'; ?>
-    </header>
-
-    <nav class="sidebar">
-        <ul class="sidebar-up">
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M120-520v-320h320v320H120Zm0 400v-320h320v320H120Zm400-400v-320h320v320H520Zm0 400v-320h320v320H520ZM200-600h160v-160H200v160Zm400 0h160v-160H600v160Zm0 400h160v-160H600v160Zm-400 0h160v-160H200v160Zm400-400Zm0 240Zm-240 0Zm0-240Z" />
-                </svg><a href="index.php">Dashboard</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M200-640v440h560v-440H640v320l-160-80-160 80v-320H200Zm0 520q-33 0-56.5-23.5T120-200v-499q0-14 4.5-27t13.5-24l50-61q11-14 27.5-21.5T250-840h460q18 0 34.5 7.5T772-811l50 61q9 11 13.5 24t4.5 27v499q0 33-23.5 56.5T760-120H200Zm16-600h528l-34-40H250l-34 40Zm184 80v190l80-40 80 40v-190H400Zm-200 0h560-560Z" />
-                </svg><a href="inventory.php">Inventory</a></li>
-            <li class="mark"><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="m720-80 120-120-28-28-72 72v-164h-40v164l-72-72-28 28L720-80ZM480-800 243-663l237 137 237-137-237-137ZM120-321v-318q0-22 10.5-40t29.5-29l280-161q10-5 19.5-8t20.5-3q11 0 21 3t19 8l280 161q19 11 29.5 29t10.5 40v159h-80v-116L479-434 200-596v274l240 139v92L160-252q-19-11-29.5-29T120-321ZM720 0q-83 0-141.5-58.5T520-200q0-83 58.5-141.5T720-400q83 0 141.5 58.5T920-200q0 83-58.5 141.5T720 0ZM480-491Z" />
-                </svg> <a href="additem.php">Add Item</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h240v80H200v560h560v-240h80v240q0 33-23.5 56.5T760-120H200Zm440-400v-120H520v-80h120v-120h80v120h120v80H720v120h-80Z" />
-                </svg><a href="update.php">Update Stock</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M480-480q-66 0-113-47t-47-113q0-66 47-113t113-47q66 0 113 47t47 113q0 66-47 113t-113 47ZM160-160v-112q0-34 17.5-62.5T224-378q62-31 126-46.5T480-440q66 0 130 15.5T736-378q29 15 46.5 43.5T800-272v112H160Zm80-80h480v-32q0-11-5.5-20T700-306q-54-27-109-40.5T480-360q-56 0-111 13.5T260-306q-9 5-14.5 14t-5.5 20v32Zm240-320q33 0 56.5-23.5T560-640q0-33-23.5-56.5T480-720q-33 0-56.5 23.5T400-640q0 33 23.5 56.5T480-560Zm0-80Zm0 400Z" />
-                </svg><a href="profile.php">Profile</a></li>
-        </ul>
-        <ul class="sidebar-down">
-            <li class="logout"><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960"
-                    width="24px" fill="#1f1f1f">
-                    <path
-                        d="M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h280v80H200v560h280v80H200Zm440-160-55-58 102-102H360v-80h327L585-622l55-58 200 200-200 200Z" />
-                </svg><a href="logout.php">Logout</a></li>
-        </ul>
-    </nav>
-
-    <main class="additem">
-        <div class="form-container">
-            <h2>Add New Item</h2>
-
-            <?php if ($success): ?>
-                <p class="success"><?= $success ?></p>
-            <?php elseif ($error): ?>
-                <p class="error"><?= $error ?></p>
-            <?php endif; ?>
-
-            <form method="POST">
-                <div class="form-group">
-                    <label for="nama_barang">Item Name</label>
-                    <input type="text" id="nama_barang" name="nama_barang" placeholder="Enter item name" required>
-                </div>
-
-                <div class="form-group">
+            <div class="form-row">
+                <div class="field">
                     <label for="kategori">Category</label>
-                    <input type="text" id="kategori" name="kategori" placeholder="Example: Food, Beverages, etc"
-                        required>
+                    <input class="input" type="text" id="kategori" name="kategori" list="category-list"
+                           value="<?= e($old['kategori']) ?>" placeholder="e.g. Beverages"
+                           maxlength="80" required>
+                    <datalist id="category-list">
+                        <?php foreach ($categories as $c): ?>
+                            <option value="<?= e($c) ?>"></option>
+                        <?php endforeach; ?>
+                    </datalist>
                 </div>
 
-                <div class="form-group">
-                    <label for="jumlah_barang">Quantity</label>
-                    <input type="number" id="jumlah_barang" name="jumlah_barang" placeholder="Enter quantity" min="0"
-                        required>
-                </div>
-
-                <div class="form-group">
+                <div class="field">
                     <label for="satuan">Unit</label>
-                    <input type="text" id="satuan" name="satuan" placeholder="Example: pcs, box, liter..." required>
+                    <input class="input" type="text" id="satuan" name="satuan" list="unit-list"
+                           value="<?= e($old['satuan']) ?>" placeholder="e.g. pcs, box, kg"
+                           maxlength="40" required>
+                    <datalist id="unit-list">
+                        <?php foreach ($units as $u): ?>
+                            <option value="<?= e($u) ?>"></option>
+                        <?php endforeach; ?>
+                    </datalist>
                 </div>
+            </div>
 
-                <button type="submit" class="btn">Add Item</button>
-            </form>
-        </div>
-    </main>
-</body>
+            <div class="field">
+                <label for="jumlah_barang">Quantity</label>
+                <input class="input" type="number" id="jumlah_barang" name="jumlah_barang"
+                       value="<?= e($old['jumlah_barang']) ?>" placeholder="0" min="0" step="1" required>
+                <span class="help">Opening balance for this item. Items under 10 units are flagged as low stock.</span>
+            </div>
 
-</html>
+            <div class="form-actions">
+                <button type="submit" class="btn"><?= icon('plus') ?>Add item</button>
+                <a class="btn btn-ghost" href="inventory.php">Cancel</a>
+            </div>
+        </form>
+    </section>
+
+    <aside class="card tips-card rise" style="animation-delay:.08s">
+        <h2><?= icon('sparkle') ?> Good to know</h2>
+        <ul>
+            <li>
+                <strong>Be consistent</strong>
+                <span>Reuse the same category and unit names so filtering and reports stay clean.</span>
+            </li>
+            <li>
+                <strong>Low stock is automatic</strong>
+                <span>Any item below 10 units shows up in the dashboard “Needs attention” list.</span>
+            </li>
+            <li>
+                <strong>Update, don’t re-create</strong>
+                <span>Use Update Stock to add or subtract units — every change is timestamped.</span>
+            </li>
+        </ul>
+    </aside>
+</div>
+
+<?php render_foot(); ?>

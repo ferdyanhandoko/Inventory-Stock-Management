@@ -1,202 +1,266 @@
 <?php
 session_start();
-include 'koneksi.php';
+require_once __DIR__ . '/koneksi.php';
+require_once __DIR__ . '/inc/layout.php';
 
 if (!isset($_SESSION['id_user'])) {
     header("Location: login.php");
     exit();
 }
 
-$id_user = $_SESSION['id_user'];
+$id_user = (int) $_SESSION['id_user'];
+$success = '';
+$error   = '';
 
-$query = $conn->query("SELECT * FROM user WHERE ID_User = $id_user");
-$user = $query->fetch_assoc();
+function current_user(mysqli $conn, int $id_user): array
+{
+    $stmt = $conn->prepare("SELECT * FROM user WHERE ID_User = ?");
+    $stmt->bind_param('i', $id_user);
+    $stmt->execute();
+    $user = $stmt->get_result()->fetch_assoc() ?: [];
+    $stmt->close();
+    return $user;
+}
 
-$success = "";
-$error = "";
+$user = current_user($conn, $id_user);
 
-if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+/* ------------------------------------------------------------------
+   Profile / email update
+   ------------------------------------------------------------------ */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
+    $username = trim($_POST['username'] ?? '');
+    $email    = trim($_POST['email'] ?? '');
 
-    if (isset($_POST['update_profile'])) {
-        $username = trim($_POST['username']);
-        $email = trim($_POST['email']);
+    if ($username === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $error = 'Please provide a name and a valid email address.';
+    } else {
+        $dup = $conn->prepare("SELECT ID_User FROM user WHERE Email = ? AND ID_User <> ?");
+        $dup->bind_param('si', $email, $id_user);
+        $dup->execute();
+        $taken = $dup->get_result()->num_rows > 0;
+        $dup->close();
 
-        if ($conn->query("UPDATE user SET Username='$username', Email='$email' WHERE ID_User=$id_user")) {
-            $_SESSION['username'] = $username;
-            $success = "Profile updated successfully!";
+        if ($taken) {
+            $error = 'That email is already used by another account.';
         } else {
-            $error = "Failed to update profile!";
-        }
-    }
+            $upd = $conn->prepare("UPDATE user SET Username = ?, Email = ? WHERE ID_User = ?");
+            $upd->bind_param('ssi', $username, $email, $id_user);
 
-    if (isset($_POST['update_password'])) {
-    $old = $_POST['old_password'];
-    $new = $_POST['new_password'];
-    $confirm = $_POST['confirm_password'];
-
-    $passQuery = $conn->query("SELECT Password FROM user WHERE ID_User=$id_user");
-    $dbPass = $passQuery->fetch_assoc()['Password'];
-
-    if (!password_verify($old, $dbPass)) {
-        $error = "Old password is incorrect.";
-    }
-    elseif ($new !== $confirm) {
-        $error = "New password does not match.";
-    }
-    elseif (strlen($new) < 8) {
-        $error = "New password must be at least 8 characters long.";
-    }
-    elseif (!preg_match('/[A-Z]/', $new)) {
-        $error = "New password must contain at least one uppercase letter.";
-    }
-    elseif (!preg_match('/[a-z]/', $new)) {
-        $error = "New password must contain at least one lowercase letter.";
-    }
-    else {
-        $hashedNew = password_hash($new, PASSWORD_DEFAULT);
-
-        $conn->query("UPDATE user SET Password='$hashedNew' WHERE ID_User=$id_user");
-        $success = "Password changed successfully!";
-    }
-    }
-
-    if (isset($_POST['update_picture'])) {
-
-        $file = $_FILES['picture'];
-        $name = $file['name'];
-        $tmp = $file['tmp_name'];
-
-        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
-        $allowed = ['png','jpg','jpeg','gif'];
-
-        if (!in_array($ext, $allowed)) {
-            $error = "Invalid file type!";
-        } else {
-            $newName = "user_" . $id_user . "." . $ext;
-            $dest = "picture/" . $newName;
-
-            move_uploaded_file($tmp, $dest);
-
-            $conn->query("UPDATE user SET Picture='$newName' WHERE ID_User=$id_user");
-            $success = "Profile photo updated successfully!";
-            $user['Picture'] = $newName;
+            if ($upd->execute()) {
+                $_SESSION['username'] = $username;
+                $success = 'Profile details saved.';
+                $user = current_user($conn, $id_user);
+            } else {
+                $error = 'Could not update your profile. Please try again.';
+            }
+            $upd->close();
         }
     }
 }
+
+/* ------------------------------------------------------------------
+   Password change
+   ------------------------------------------------------------------ */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_password'])) {
+    $old     = $_POST['old_password'] ?? '';
+    $new     = $_POST['new_password'] ?? '';
+    $confirm = $_POST['confirm_password'] ?? '';
+
+    if (!password_verify($old, $user['Password'])) {
+        $error = 'Your current password is incorrect.';
+    } elseif ($new !== $confirm) {
+        $error = 'The new passwords do not match.';
+    } elseif (strlen($new) < 8) {
+        $error = 'New password must be at least 8 characters long.';
+    } elseif (!preg_match('/[A-Z]/', $new)) {
+        $error = 'New password must include at least one uppercase letter.';
+    } elseif (!preg_match('/[a-z]/', $new)) {
+        $error = 'New password must include at least one lowercase letter.';
+    } else {
+        $hash = password_hash($new, PASSWORD_DEFAULT);
+        $upd  = $conn->prepare("UPDATE user SET Password = ? WHERE ID_User = ?");
+        $upd->bind_param('si', $hash, $id_user);
+
+        if ($upd->execute()) {
+            $success = 'Password changed successfully.';
+        } else {
+            $error = 'Could not change your password. Please try again.';
+        }
+        $upd->close();
+    }
+}
+
+/* ------------------------------------------------------------------
+   Photo upload
+   ------------------------------------------------------------------ */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_picture'])) {
+    $file = $_FILES['picture'] ?? null;
+
+    if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+        $error = 'Please choose an image to upload.';
+    } elseif ($file['size'] > 2 * 1024 * 1024) {
+        $error = 'Image is too large. Maximum size is 2 MB.';
+    } else {
+        $ext     = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+        $allowed = ['png', 'jpg', 'jpeg', 'gif', 'webp'];
+
+        if (!in_array($ext, $allowed, true) || @getimagesize($file['tmp_name']) === false) {
+            $error = 'Only PNG, JPG, GIF or WEBP images are allowed.';
+        } else {
+            $newName = 'user_' . $id_user . '.' . $ext;
+            $dest    = __DIR__ . '/picture/' . $newName;
+
+            if (move_uploaded_file($file['tmp_name'], $dest)) {
+                $upd = $conn->prepare("UPDATE user SET Picture = ? WHERE ID_User = ?");
+                $upd->bind_param('si', $newName, $id_user);
+                $upd->execute();
+                $upd->close();
+
+                $success = 'Profile photo updated.';
+                $user = current_user($conn, $id_user);
+            } else {
+                $error = 'Upload failed. Please check folder permissions.';
+            }
+        }
+    }
+}
+
+$stats = $conn->prepare(
+    "SELECT COUNT(*) AS items, COALESCE(SUM(Jumlah_Barang), 0) AS units,
+            MAX(Tanggal_Pembaruan) AS last_update
+       FROM stock WHERE ID_User = ?"
+);
+$stats->bind_param('i', $id_user);
+$stats->execute();
+$stat = $stats->get_result()->fetch_assoc() ?: ['items' => 0, 'units' => 0, 'last_update' => null];
+$stats->close();
+
+$photo = !empty($user['Picture']) ? 'picture/' . $user['Picture'] : 'picture/default.png';
+$initials = strtoupper(mb_substr($user['Username'] ?? 'U', 0, 1));
+
+$PAGE = [
+    'title'    => 'Profile',
+    'active'   => 'profile.php',
+    'heading'  => 'Your profile',
+    'sub'      => 'Manage your account details, photo and password.',
+    'username' => $user['Username'] ?? 'User',
+    'photo'    => $photo,
+];
+$PAGE['scripts'] = ['profile.js'];
+
+render_head($PAGE);
 ?>
 
-<html>
+<?php if ($success): ?>
+    <div class="alert alert-ok" role="status"><?= icon('check') ?><span><?= e($success) ?></span></div>
+<?php elseif ($error): ?>
+    <div class="alert alert-err" role="alert"><?= icon('alert') ?><span><?= e($error) ?></span></div>
+<?php endif; ?>
 
-<head>
-    <title>SIGMA - Profile</title>
-    <link rel="stylesheet" href="profile.css">
-</head>
-
-<body>
-    <header>
-        <?php include 'header.php'; ?>
-    </header>
-
-    <nav class="sidebar">
-        <ul class="sidebar-up">
-            <li class="mark"><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M120-520v-320h320v320H120Zm0 400v-320h320v320H120Zm400-400v-320h320v320H520Zm0 400v-320h320v320H520ZM200-600h160v-160H200v160Zm400 0h160v-160H600v160Zm0 400h160v-160H600v160Zm-400 0h160v-160H200v160Zm400-400Zm0 240Zm-240 0Zm0-240Z" />
-                </svg><a href="index.php">Dashboard</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M200-640v440h560v-440H640v320l-160-80-160 80v-320H200Zm0 520q-33 0-56.5-23.5T120-200v-499q0-14 4.5-27t13.5-24l50-61q11-14 27.5-21.5T250-840h460q18 0 34.5 7.5T772-811l50 61q9 11 13.5 24t4.5 27v499q0 33-23.5 56.5T760-120H200Zm16-600h528l-34-40H250l-34 40Zm184 80v190l80-40 80 40v-190H400Zm-200 0h560-560Z" />
-                </svg><a href="inventory.php">Inventory</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="m720-80 120-120-28-28-72 72v-164h-40v164l-72-72-28 28L720-80ZM480-800 243-663l237 137 237-137-237-137ZM120-321v-318q0-22 10.5-40t29.5-29l280-161q10-5 19.5-8t20.5-3q11 0 21 3t19 8l280 161q19 11 29.5 29t10.5 40v159h-80v-116L479-434 200-596v274l240 139v92L160-252q-19-11-29.5-29T120-321ZM720 0q-83 0-141.5-58.5T520-200q0-83 58.5-141.5T720-400q83 0 141.5 58.5T920-200q0 83-58.5 141.5T720 0ZM480-491Z" />
-                </svg> <a href="additem.php">Add Item</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h240v80H200v560h560v-240h80v240q0 33-23.5 56.5T760-120H200Zm440-400v-120H520v-80h120v-120h80v120h120v80H720v120h-80Z" />
-                </svg><a href="update.php">Update Stock</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M480-480q-66 0-113-47t-47-113q0-66 47-113t113-47q66 0 113 47t47 113q0 66-47 113t-113 47ZM160-160v-112q0-34 17.5-62.5T224-378q62-31 126-46.5T480-440q66 0 130 15.5T736-378q29 15 46.5 43.5T800-272v112H160Zm80-80h480v-32q0-11-5.5-20T700-306q-54-27-109-40.5T480-360q-56 0-111 13.5T260-306q-9 5-14.5 14t-5.5 20v32Zm240-320q33 0 56.5-23.5T560-640q0-33-23.5-56.5T480-720q-33 0-56.5 23.5T400-640q0 33 23.5 56.5T480-560Zm0-80Zm0 400Z" />
-                </svg><a href="profile.php">Profile</a></li>
-        </ul>
-        <ul class="sidebar-down">
-            <li class="logout"><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960"
-                    width="24px" fill="#1f1f1f">
-                    <path
-                        d="M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h280v80H200v560h280v80H200Zm440-160-55-58 102-102H360v-80h327L585-622l55-58 200 200-200 200Z" />
-                </svg><a href="logout.php">Logout</a></li>
-        </ul>
-    </nav>
-
-    <main class="profile-page">
-        <h1>Your Profile</h1>
-
-        <?php if ($success): ?>
-            <p class="success"><?= $success ?></p>
-        <?php elseif ($error): ?>
-            <p class="error"><?= $error ?></p>
-        <?php endif; ?>
-
-        <div class="profile-container">
-            <div class="profile-photo-box">
-                <img src="picture/<?= $user['Picture'] ?? 'default.png'; ?>" alt="Profile Photo">
-            </div>
-
-            <div class="form-box">
-                <h2>Update Picture</h2>
-
-                <form method="POST" enctype="multipart/form-data">
-                    <input type="hidden" name="update_picture">
-
-                    <label>Choose Image</label>
-                    <input type="file" name="picture" accept="image/*" required>
-
-                    <button type="submit" class="btn">Upload Photo</button>
-                </form>
-            </div>
-
-            <div class="form-box">
-                <h2>Update Profile</h2>
-
-                <form method="POST">
-                    <input type="hidden" name="update_profile">
-
-                    <label>Username</label>
-                    <input type="text" name="username" value="<?= $user['Username']; ?>" required>
-
-                    <label>Email</label>
-                    <input type="email" name="email" value="<?= $user['Email']; ?>" required>
-
-                    <button type="submit" class="btn">Save Changes</button>
-                </form>
-            </div>
-
-            <div class="form-box">
-                <h2>Change Password</h2>
-
-                <form method="POST">
-                    <input type="hidden" name="update_password">
-
-                    <label>Old Password</label>
-                    <input type="password" name="old_password" required>
-
-                    <label>New Password</label>
-                    <input type="password" name="new_password" required>
-
-                    <label>Confirm Password</label>
-                    <input type="password" name="confirm_password" required>
-
-                    <button type="submit" class="btn danger">Update Password</button>
-                </form>
-            </div>
-
+<div class="profile-layout">
+    <aside class="card profile-summary rise">
+        <div class="profile-photo">
+            <?php if (!empty($user['Picture'])): ?>
+                <img src="<?= e($photo) ?>" alt="<?= e($user['Username'] ?? 'User') ?>">
+            <?php else: ?>
+                <span class="photo-fallback"><?= e($initials) ?></span>
+            <?php endif; ?>
         </div>
-    </main>
-</body>
-</html>
+
+        <h2 class="profile-name"><?= e($user['Username'] ?? 'User') ?></h2>
+        <p class="profile-mail"><?= icon('mail') ?><?= e($user['Email'] ?? '—') ?></p>
+
+        <dl class="profile-stats">
+            <div>
+                <dt>Items</dt>
+                <dd class="mono-num"><?= number_format((int) $stat['items']) ?></dd>
+            </div>
+            <div>
+                <dt>Units</dt>
+                <dd class="mono-num"><?= number_format((int) $stat['units']) ?></dd>
+            </div>
+            <div>
+                <dt>Updated</dt>
+                <dd><?= $stat['last_update'] ? e(date('d M', strtotime($stat['last_update']))) : '—' ?></dd>
+            </div>
+        </dl>
+
+        <form method="POST" enctype="multipart/form-data" class="photo-form">
+            <input type="hidden" name="update_picture">
+            <label class="btn btn-ghost btn-block photo-btn" for="picture-input">
+                <?= icon('image') ?>Change photo
+            </label>
+            <input id="picture-input" type="file" name="picture" accept="image/png,image/jpeg,image/gif,image/webp"
+                   required hidden data-autosubmit>
+            <p class="help">PNG, JPG, GIF or WEBP · max 2 MB</p>
+        </form>
+    </aside>
+
+    <div class="profile-forms">
+        <section class="card form-card rise" style="animation-delay:.05s">
+            <div class="card-head">
+                <h2><?= icon('user') ?>Account details</h2>
+                <p>Used across your dashboard and login.</p>
+            </div>
+
+            <form method="POST">
+                <input type="hidden" name="update_profile">
+
+                <div class="form-row">
+                    <div class="field">
+                        <label for="username">Username</label>
+                        <input class="input" id="username" type="text" name="username"
+                               value="<?= e($user['Username'] ?? '') ?>" maxlength="80" required>
+                    </div>
+
+                    <div class="field">
+                        <label for="email">Email</label>
+                        <input class="input" id="email" type="email" name="email"
+                               value="<?= e($user['Email'] ?? '') ?>" maxlength="120" required>
+                    </div>
+                </div>
+
+                <div class="card-foot">
+                    <button type="submit" class="btn">Save changes</button>
+                </div>
+            </form>
+        </section>
+
+        <section class="card form-card rise" style="animation-delay:.1s">
+            <div class="card-head">
+                <h2><?= icon('lock') ?>Change password</h2>
+                <p>At least 8 characters with uppercase and lowercase letters.</p>
+            </div>
+
+            <form method="POST">
+                <input type="hidden" name="update_password">
+
+                <div class="field">
+                    <label for="old_password">Current password</label>
+                    <input class="input" id="old_password" type="password" name="old_password"
+                           autocomplete="current-password" required>
+                </div>
+
+                <div class="form-row mt-16">
+                    <div class="field">
+                        <label for="new_password">New password</label>
+                        <input class="input" id="new_password" type="password" name="new_password"
+                               autocomplete="new-password" required>
+                    </div>
+
+                    <div class="field">
+                        <label for="confirm_password">Confirm new password</label>
+                        <input class="input" id="confirm_password" type="password" name="confirm_password"
+                               autocomplete="new-password" required>
+                    </div>
+                </div>
+
+                <div class="card-foot">
+                    <button type="submit" class="btn"><?= icon('shield') ?>Update password</button>
+                </div>
+            </form>
+        </section>
+    </div>
+</div>
+
+<?php render_foot(); ?>

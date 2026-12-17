@@ -1,189 +1,200 @@
 <?php
 session_start();
-include 'koneksi.php';
+require_once __DIR__ . '/koneksi.php';
+require_once __DIR__ . '/inc/layout.php';
 
 if (!isset($_SESSION['id_user'])) {
     header("Location: login.php");
     exit();
 }
 
-$id_user = $_SESSION['id_user'];
+$id_user = (int) $_SESSION['id_user'];
 $success = '';
-$error = '';
+$error   = '';
 
+/* ------------------------------------------------------------------
+   Adjust stock
+   ------------------------------------------------------------------ */
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_stock'], $_POST['perubahan'], $_POST['aksi'])) {
-    $id_stock = intval($_POST['id_stock']);
-    $perubahan = intval($_POST['perubahan']);
-    $aksi = $_POST['aksi'] === 'tambah' ? 'tambah' : 'kurang';
+    $id_stock  = (int) $_POST['id_stock'];
+    $perubahan = (int) $_POST['perubahan'];
+    $aksi      = $_POST['aksi'] === 'tambah' ? 'tambah' : 'kurang';
 
     if ($perubahan <= 0) {
-        $error = "Quantity must be greater than 0.";
+        $error = 'Quantity must be greater than zero.';
     } else {
-        $stmt = $conn->prepare("SELECT Jumlah_Barang FROM stock WHERE ID_Stock = ? AND ID_User = ?");
+        $stmt = $conn->prepare("SELECT Nama_Barang, Jumlah_Barang FROM stock WHERE ID_Stock = ? AND ID_User = ?");
         $stmt->bind_param("ii", $id_stock, $id_user);
         $stmt->execute();
-        $res = $stmt->get_result();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
 
-        if ($res && $res->num_rows === 1) {
-            $row = $res->fetch_assoc();
-            $stok_sekarang = intval($row['Jumlah_Barang']);
+        if (!$row) {
+            $error = 'Item not found, or it does not belong to your account.';
+        } else {
+            $newQty = $aksi === 'tambah'
+                ? (int) $row['Jumlah_Barang'] + $perubahan
+                : max(0, (int) $row['Jumlah_Barang'] - $perubahan);
 
-            if ($aksi === 'tambah') {
-                $stok_baru = $stok_sekarang + $perubahan;
-            } else {
-                $stok_baru = $stok_sekarang - $perubahan;
-                if ($stok_baru < 0)
-                    $stok_baru = 0;
-            }
+            $upd = $conn->prepare(
+                "UPDATE stock SET Jumlah_Barang = ?, Tanggal_Pembaruan = NOW() WHERE ID_Stock = ? AND ID_User = ?"
+            );
+            $upd->bind_param("iii", $newQty, $id_stock, $id_user);
 
-            $upd = $conn->prepare("UPDATE stock SET Jumlah_Barang = ?, Tanggal_Pembaruan = NOW() WHERE ID_Stock = ? AND ID_User = ?");
-            $upd->bind_param("iii", $stok_baru, $id_stock, $id_user);
             if ($upd->execute()) {
-                $success = "Stock updated successfully.";
+                $sign = $aksi === 'tambah' ? '+' : '−';
+                $success = '“' . $row['Nama_Barang'] . '” updated (' . $sign . $perubahan . ' → ' . $newQty . ' units).';
             } else {
-                $error = "Failed to update stock. Please try again.";
+                $error = 'Failed to update stock. Please try again.';
             }
             $upd->close();
-        } else {
-            $error = "Item not found or you don't have permission.";
         }
-        $stmt->close();
     }
 }
 
-$kategori_query = $conn->prepare("SELECT DISTINCT Kategori FROM stock WHERE ID_User = ? ORDER BY Kategori ASC");
-$kategori_query->bind_param("i", $id_user);
-$kategori_query->execute();
-$kategori_result = $kategori_query->get_result();
+/* ------------------------------------------------------------------
+   Data
+   ------------------------------------------------------------------ */
+function upd_query(mysqli $conn, string $sql, int $id_user): array
+{
+    $stmt = $conn->prepare($sql);
+    $stmt->bind_param('i', $id_user);
+    $stmt->execute();
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    return $rows;
+}
 
-$sql = "SELECT ID_Stock, Nama_Barang, Kategori, Jumlah_Barang, Satuan, Tanggal_Pembaruan 
-        FROM stock 
-        WHERE ID_User = $id_user
-        ORDER BY Nama_Barang ASC";
+$items = upd_query(
+    $conn,
+    "SELECT ID_Stock, Nama_Barang, Kategori, Jumlah_Barang, Satuan, Tanggal_Pembaruan
+       FROM stock WHERE ID_User = ? ORDER BY Nama_Barang ASC",
+    $id_user
+);
 
-$result = $conn->query($sql);
-$conn->close();
+$categories = upd_query(
+    $conn,
+    "SELECT DISTINCT Kategori FROM stock WHERE ID_User = ? ORDER BY Kategori ASC",
+    $id_user
+);
+
+$focus = isset($_GET['focus']) ? (int) $_GET['focus'] : 0;
+
+$photoQuery = $conn->prepare("SELECT Picture FROM user WHERE ID_User = ?");
+$photoQuery->bind_param('i', $id_user);
+$photoQuery->execute();
+$pic = $photoQuery->get_result()->fetch_assoc()['Picture'] ?? '';
+$photoQuery->close();
+
+$PAGE = [
+    'title'    => 'Update Stock',
+    'active'   => 'update.php',
+    'heading'  => 'Update stock',
+    'sub'      => 'Add incoming units or subtract sold stock. Every change updates the timestamp.',
+    'username' => $_SESSION['username'] ?? 'User',
+    'photo'    => $pic ? 'picture/' . $pic : 'picture/default.png',
+    'actions'  => '<a class="btn btn-ghost" href="inventory.php">' . icon('inventory') . 'View inventory</a>',
+];
+$PAGE['scripts'] = ['update.js'];
+
+render_head($PAGE);
 ?>
 
-<html>
+<?php if ($success): ?>
+    <div class="alert alert-ok" role="status"><?= icon('check') ?><span><?= e($success) ?></span></div>
+<?php elseif ($error): ?>
+    <div class="alert alert-err" role="alert"><?= icon('alert') ?><span><?= e($error) ?></span></div>
+<?php endif; ?>
 
-<head>
-    <title>SIGMA - Update Stock</title>
-    <link rel="stylesheet" href="update.css">
-</head>
+<?php if ($items): ?>
+    <div class="toolbar">
+        <div class="search-field">
+            <?= icon('search') ?>
+            <input class="input" type="search" id="stock-search" placeholder="Search items…"
+                   autocomplete="off" aria-label="Search items">
+        </div>
 
-<body>
-    <header>
-        <?php include 'header.php'; ?>
-    </header>
+        <select class="select" id="stock-filter" aria-label="Filter by category">
+            <option value="">All categories</option>
+            <?php foreach ($categories as $cat): ?>
+                <option value="<?= e($cat['Kategori']) ?>"><?= e($cat['Kategori']) ?></option>
+            <?php endforeach; ?>
+        </select>
 
-    <nav class="sidebar">
-        <ul class="sidebar-up">
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M120-520v-320h320v320H120Zm0 400v-320h320v320H120Zm400-400v-320h320v320H520Zm0 400v-320h320v320H520ZM200-600h160v-160H200v160Zm400 0h160v-160H600v160Zm0 400h160v-160H600v160Zm-400 0h160v-160H200v160Zm400-400Zm0 240Zm-240 0Zm0-240Z" />
-                </svg><a href="index.php">Dashboard</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M200-640v440h560v-440H640v320l-160-80-160 80v-320H200Zm0 520q-33 0-56.5-23.5T120-200v-499q0-14 4.5-27t13.5-24l50-61q11-14 27.5-21.5T250-840h460q18 0 34.5 7.5T772-811l50 61q9 11 13.5 24t4.5 27v499q0 33-23.5 56.5T760-120H200Zm16-600h528l-34-40H250l-34 40Zm184 80v190l80-40 80 40v-190H400Zm-200 0h560-560Z" />
-                </svg><a href="inventory.php">Inventory</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="m720-80 120-120-28-28-72 72v-164h-40v164l-72-72-28 28L720-80ZM480-800 243-663l237 137 237-137-237-137ZM120-321v-318q0-22 10.5-40t29.5-29l280-161q10-5 19.5-8t20.5-3q11 0 21 3t19 8l280 161q19 11 29.5 29t10.5 40v159h-80v-116L479-434 200-596v274l240 139v92L160-252q-19-11-29.5-29T120-321ZM720 0q-83 0-141.5-58.5T520-200q0-83 58.5-141.5T720-400q83 0 141.5 58.5T920-200q0 83-58.5 141.5T720 0ZM480-491Z" />
-                </svg> <a href="additem.php">Add Item</a></li>
-            <li class="mark"><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h240v80H200v560h560v-240h80v240q0 33-23.5 56.5T760-120H200Zm440-400v-120H520v-80h120v-120h80v120h120v80H720v120h-80Z" />
-                </svg><a href="update.php">Update Stock</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M480-480q-66 0-113-47t-47-113q0-66 47-113t113-47q66 0 113 47t47 113q0 66-47 113t-113 47ZM160-160v-112q0-34 17.5-62.5T224-378q62-31 126-46.5T480-440q66 0 130 15.5T736-378q29 15 46.5 43.5T800-272v112H160Zm80-80h480v-32q0-11-5.5-20T700-306q-54-27-109-40.5T480-360q-56 0-111 13.5T260-306q-9 5-14.5 14t-5.5 20v32Zm240-320q33 0 56.5-23.5T560-640q0-33-23.5-56.5T480-720q-33 0-56.5 23.5T400-640q0 33 23.5 56.5T480-560Zm0-80Zm0 400Z" />
-                </svg><a href="profile.php">Profile</a></li>
-        </ul>
-        <ul class="sidebar-down">
-            <li class="logout"><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960"
-                    width="24px" fill="#1f1f1f">
-                    <path
-                        d="M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h280v80H200v560h280v80H200Zm440-160-55-58 102-102H360v-80h327L585-622l55-58 200 200-200 200Z" />
-                </svg><a href="logout.php">Logout</a></li>
-        </ul>
-    </nav>
+        <span class="result-meta result-meta-inline" id="result-meta"></span>
+    </div>
 
-    <main class="update-stock">
-        <h2>Update Your Stock</h2>
-
-        <?php if ($success): ?>
-            <p class="success"><?= htmlspecialchars($success) ?></p>
-        <?php endif; ?>
-
-        <?php if ($error): ?>
-            <p class="error"><?= htmlspecialchars($error) ?></p>
-        <?php endif; ?>
-        
-        <form class="filter-bar">
-            <input type="text" name="search" placeholder="Search item...">
-
-            <select name="filter" onsubmit="return false;">
-                <option value="">All Categories</option>
-                <?php
-                if ($kategori_result->num_rows > 0) {
-                    while ($row = $kategori_result->fetch_assoc()) {
-                        echo "<option value='{$row['Kategori']}'>{$row['Kategori']}</option>";
-                    }
-                }
-                ?>
-            </select>
-        </form>
-        
-        <div class="table-wrap">
-            <table class="stock-table">
+    <div class="table-card">
+        <div class="table-scroll">
+            <table class="data stock-table">
                 <thead>
                     <tr>
-                        <th>Item Name</th>
+                        <th>Item</th>
                         <th>Category</th>
                         <th>Quantity</th>
-                        <th>Unit</th>
-                        <th>Update</th>
+                        <th>Updated</th>
+                        <th class="th-adjust">Adjust stock</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <?php if ($result && $result->num_rows > 0): ?>
-                        <?php while ($r = $result->fetch_assoc()): ?>
-                            <tr>
-                                <td><?= htmlspecialchars($r['Nama_Barang']) ?></td>
-                                <td><?= htmlspecialchars($r['Kategori']) ?></td>
-                                <td id="qty-<?= $r['ID_Stock'] ?>"><?= intval($r['Jumlah_Barang']) ?></td>
-                                <td><?= htmlspecialchars($r['Satuan']) ?></td>
-                                <td>
-                                    <form method="POST" class="update-form" onsubmit="return confirmUpdate(this);">
-                                        <input type="hidden" name="id_stock" value="<?= intval($r['ID_Stock']) ?>">
-                                        <input type="number" name="perubahan" min="1" required placeholder="Qty"
-                                            style="width:80px;">
-                                        <select name="aksi" required>
-                                            <option value="tambah">+ Add</option>
-                                            <option value="kurang">− Subtract</option>
-                                        </select>
-                                        <button type="submit">Apply</button>
-                                    </form>
-                                </td>
-                            </tr>
-                        <?php endwhile; ?>
-                    <?php else: ?>
-                        <tr>
-                            <td colspan="5" class="empty">No stock available.</td>
+                    <?php foreach ($items as $r):
+                        $qty = (int) $r['Jumlah_Barang'];
+                        ?>
+                        <tr data-name="<?= e(strtolower($r['Nama_Barang'])) ?>"
+                            data-category="<?= e(strtolower($r['Kategori'])) ?>"
+                            class="<?= $focus === (int) $r['ID_Stock'] ? 'row-focus' : '' ?>"
+                            id="row-<?= (int) $r['ID_Stock'] ?>">
+                            <td data-label="Item" class="td-item">
+                                <span class="cell-strong"><?= e($r['Nama_Barang']) ?></span>
+                            </td>
+                            <td data-label="Category" class="td-category"><span class="tag"><?= e($r['Kategori']) ?></span></td>
+                            <td data-label="Quantity">
+                                <span class="qty-pill <?= $qty === 0 ? 'qty-out' : ($qty < 10 ? 'qty-low' : '') ?>">
+                                    <span class="mono-num"><?= $qty ?></span>
+                                    <small><?= e($r['Satuan']) ?></small>
+                                </span>
+                            </td>
+                            <td data-label="Updated" class="muted nowrap"><?= e(date('d M Y, H:i', strtotime($r['Tanggal_Pembaruan']))) ?></td>
+                            <td class="td-adjust">
+                                <form method="POST" class="adjust-form" onsubmit="return confirmUpdate(this);">
+                                    <input type="hidden" name="id_stock" value="<?= (int) $r['ID_Stock'] ?>">
+
+                                    <div class="stepper">
+                                        <button type="button" class="stepper-btn" data-step="-1"
+                                                aria-label="Decrease amount">−</button>
+                                        <input class="input stepper-input" type="number" name="perubahan"
+                                               value="1" min="1" step="1" aria-label="Amount">
+                                        <button type="button" class="stepper-btn" data-step="1"
+                                                aria-label="Increase amount">+</button>
+                                    </div>
+
+                                    <select class="select adjust-select" name="aksi" aria-label="Action">
+                                        <option value="tambah">Add</option>
+                                        <option value="kurang">Subtract</option>
+                                    </select>
+
+                                    <button type="submit" class="btn btn-sm"><?= icon('check') ?>Apply</button>
+                                </form>
+                            </td>
                         </tr>
-                    <?php endif; ?>
+                    <?php endforeach; ?>
                 </tbody>
             </table>
         </div>
-    </main>
+    </div>
 
-    <script src="update.js" defer></script>
-</body>
+    <div class="empty-state" id="no-results" hidden>
+        <span class="empty-ico"><?= icon('search') ?></span>
+        <h3>No matches</h3>
+        <p>Try a different keyword or clear the category filter.</p>
+    </div>
+<?php else: ?>
+    <?= empty_state(
+        'Nothing to update yet',
+        'Once you add items to the inventory they will appear here so you can adjust quantities.',
+        'refresh',
+        '<a class="btn" href="additem.php">' . icon('plus') . 'Add an item</a>'
+    ) ?>
+<?php endif; ?>
 
-</html>
+<?php render_foot(); ?>

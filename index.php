@@ -1,129 +1,214 @@
 <?php
 session_start();
-include 'koneksi.php';
+require_once __DIR__ . '/koneksi.php';
+require_once __DIR__ . '/inc/layout.php';
 
 if (!isset($_SESSION['id_user'])) {
     header("Location: login.php");
     exit();
 }
 
-$id_user = $_SESSION['id_user'];
+$id_user = (int) $_SESSION['id_user'];
 
-$totalQuery = $conn->query("SELECT COUNT(*) AS total FROM stock WHERE ID_User=$id_user");
-$total = $totalQuery->fetch_assoc()['total'];
+/* ------------------------------------------------------------------
+   Dashboard metrics (all scoped to the signed-in user)
+   ------------------------------------------------------------------ */
+function scalar(mysqli $conn, string $sql, int $id_user)
+{
+    $stmt = $conn->prepare($sql);
+    $stmt->bind_param('i', $id_user);
+    $stmt->execute();
+    $value = $stmt->get_result()->fetch_row()[0] ?? 0;
+    $stmt->close();
+    return $value;
+}
 
-$lowStockQuery = $conn->query("SELECT COUNT(*) AS menipis FROM stock WHERE ID_User=$id_user AND Jumlah_Barang < 10");
-$lowStock = $lowStockQuery->fetch_assoc()['menipis'];
+$totalItems = (int) scalar($conn, "SELECT COUNT(*) FROM stock WHERE ID_User = ?", $id_user);
+$lowStock   = (int) scalar($conn, "SELECT COUNT(*) FROM stock WHERE ID_User = ? AND Jumlah_Barang < 10 AND Jumlah_Barang > 0", $id_user);
+$outStock   = (int) scalar($conn, "SELECT COUNT(*) FROM stock WHERE ID_User = ? AND Jumlah_Barang = 0", $id_user);
+$totalUnits = (int) scalar($conn, "SELECT COALESCE(SUM(Jumlah_Barang), 0) FROM stock WHERE ID_User = ?", $id_user);
 
-$latestItemQuery = $conn->query("SELECT Nama_Barang, Jumlah_Barang, Satuan FROM stock WHERE ID_User=$id_user ORDER BY Tanggal_Pembaruan DESC LIMIT 1");
-$latestItem = $latestItemQuery->fetch_assoc();
+$latest = $conn->prepare(
+    "SELECT Nama_Barang, Jumlah_Barang, Satuan, Tanggal_Pembaruan
+       FROM stock WHERE ID_User = ? ORDER BY Tanggal_Pembaruan DESC LIMIT 1"
+);
+$latest->bind_param('i', $id_user);
+$latest->execute();
+$latestItem = $latest->get_result()->fetch_assoc();
+$latest->close();
 
-$lastUpdateQuery = $conn->query("SELECT DATE_FORMAT(MAX(Tanggal_Pembaruan), '%d %M %Y') AS terakhir FROM stock WHERE ID_User=$id_user");
-$lastUpdate = $lastUpdateQuery->fetch_assoc()['terakhir'] ?? '-';
+$recent = $conn->prepare(
+    "SELECT Nama_Barang, Kategori, Jumlah_Barang, Satuan, Tanggal_Pembaruan
+       FROM stock WHERE ID_User = ? ORDER BY Tanggal_Pembaruan DESC LIMIT 6"
+);
+$recent->bind_param('i', $id_user);
+$recent->execute();
+$recentItems = $recent->get_result()->fetch_all(MYSQLI_ASSOC);
+$recent->close();
 
-$recentQuery = $conn->query("SELECT * FROM stock WHERE ID_User=$id_user ORDER BY Tanggal_Pembaruan DESC LIMIT 5");
+$attention = $conn->prepare(
+    "SELECT Nama_Barang, Kategori, Jumlah_Barang, Satuan
+       FROM stock WHERE ID_User = ? AND Jumlah_Barang < 10
+      ORDER BY Jumlah_Barang ASC LIMIT 5"
+);
+$attention->bind_param('i', $id_user);
+$attention->execute();
+$attentionItems = $attention->get_result()->fetch_all(MYSQLI_ASSOC);
+$attention->close();
+
+$username = $_SESSION['username'] ?? 'there';
+$hour     = (int) date('G');
+$greeting = $hour < 12 ? 'Good morning' : ($hour < 18 ? 'Good afternoon' : 'Good evening');
+
+function stock_badge(int $qty): string
+{
+    if ($qty <= 0) return '<span class="badge out">Out of stock</span>';
+    if ($qty < 10) return '<span class="badge low">Low stock</span>';
+    return '<span class="badge ok">In stock</span>';
+}
+
+$PAGE = [
+    'title'    => 'Dashboard',
+    'active'   => 'index.php',
+    'heading'  => $greeting . ', ' . $username,
+    'sub'      => 'Here is what is happening with your stock today.',
+    'username' => $username,
+    'actions'  => '<a class="btn btn-ghost" href="update.php">' . icon('refresh') . 'Update stock</a>'
+                . '<a class="btn" href="additem.php">' . icon('plus') . 'Add item</a>',
+];
+$PAGE['scripts'] = ['index.js'];
+
+/* Profile photo for the shell */
+$photoQuery = $conn->prepare("SELECT Picture FROM user WHERE ID_User = ?");
+$photoQuery->bind_param('i', $id_user);
+$photoQuery->execute();
+$pic = $photoQuery->get_result()->fetch_assoc()['Picture'] ?? '';
+$photoQuery->close();
+$PAGE['photo'] = $pic ? 'picture/' . $pic : 'picture/default.png';
+
+render_head($PAGE);
 ?>
 
-<html>
+<?php if ($outStock > 0): ?>
+    <div class="alert alert-err" role="status">
+        <?= icon('alert') ?>
+        <span><?= $outStock ?> item<?= $outStock === 1 ? ' is' : 's are' ?> out of stock. Restock soon to avoid running dry.</span>
+    </div>
+<?php endif; ?>
 
-<head>
-    <title>SIGMA - Home</title>
-    <link rel="stylesheet" href="index.css">
-</head>
+<section class="kpi-grid" aria-label="Inventory summary">
+    <article class="kpi rise">
+        <span class="kpi-ico tone-clay"><?= icon('package') ?></span>
+        <div class="kpi-body">
+            <p class="kpi-label">Total items</p>
+            <p class="kpi-value mono-num" data-count="<?= $totalItems ?>"><?= number_format($totalItems) ?></p>
+            <p class="kpi-foot"><?= number_format($totalUnits) ?> units on hand</p>
+        </div>
+    </article>
 
-<body>
-    <header>
-        <?php include 'header.php'; ?>
-    </header>
+    <article class="kpi rise" style="animation-delay:.05s">
+        <span class="kpi-ico tone-amber"><?= icon('alert') ?></span>
+        <div class="kpi-body">
+            <p class="kpi-label">Low stock</p>
+            <p class="kpi-value mono-num" data-count="<?= $lowStock ?>"><?= number_format($lowStock) ?></p>
+            <p class="kpi-foot">Below 10 units</p>
+        </div>
+    </article>
 
-    <nav class="sidebar">
-        <ul class="sidebar-up">
-            <li class="mark"><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M120-520v-320h320v320H120Zm0 400v-320h320v320H120Zm400-400v-320h320v320H520Zm0 400v-320h320v320H520ZM200-600h160v-160H200v160Zm400 0h160v-160H600v160Zm0 400h160v-160H600v160Zm-400 0h160v-160H200v160Zm400-400Zm0 240Zm-240 0Zm0-240Z" />
-                </svg><a href="index.php">Dashboard</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M200-640v440h560v-440H640v320l-160-80-160 80v-320H200Zm0 520q-33 0-56.5-23.5T120-200v-499q0-14 4.5-27t13.5-24l50-61q11-14 27.5-21.5T250-840h460q18 0 34.5 7.5T772-811l50 61q9 11 13.5 24t4.5 27v499q0 33-23.5 56.5T760-120H200Zm16-600h528l-34-40H250l-34 40Zm184 80v190l80-40 80 40v-190H400Zm-200 0h560-560Z" />
-                </svg><a href="inventory.php">Inventory</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="m720-80 120-120-28-28-72 72v-164h-40v164l-72-72-28 28L720-80ZM480-800 243-663l237 137 237-137-237-137ZM120-321v-318q0-22 10.5-40t29.5-29l280-161q10-5 19.5-8t20.5-3q11 0 21 3t19 8l280 161q19 11 29.5 29t10.5 40v159h-80v-116L479-434 200-596v274l240 139v92L160-252q-19-11-29.5-29T120-321ZM720 0q-83 0-141.5-58.5T520-200q0-83 58.5-141.5T720-400q83 0 141.5 58.5T920-200q0 83-58.5 141.5T720 0ZM480-491Z" />
-                </svg> <a href="additem.php">Add Item</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h240v80H200v560h560v-240h80v240q0 33-23.5 56.5T760-120H200Zm440-400v-120H520v-80h120v-120h80v120h120v80H720v120h-80Z" />
-                </svg><a href="update.php">Update Stock</a></li>
-            <li><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px"
-                    fill="#1f1f1f">
-                    <path
-                        d="M480-480q-66 0-113-47t-47-113q0-66 47-113t113-47q66 0 113 47t47 113q0 66-47 113t-113 47ZM160-160v-112q0-34 17.5-62.5T224-378q62-31 126-46.5T480-440q66 0 130 15.5T736-378q29 15 46.5 43.5T800-272v112H160Zm80-80h480v-32q0-11-5.5-20T700-306q-54-27-109-40.5T480-360q-56 0-111 13.5T260-306q-9 5-14.5 14t-5.5 20v32Zm240-320q33 0 56.5-23.5T560-640q0-33-23.5-56.5T480-720q-33 0-56.5 23.5T400-640q0 33 23.5 56.5T480-560Zm0-80Zm0 400Z" />
-                </svg><a href="profile.php">Profile</a></li>
-        </ul>
-        <ul class="sidebar-down">
-            <li class="logout"><svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960"
-                    width="24px" fill="#1f1f1f">
-                    <path
-                        d="M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h280v80H200v560h280v80H200Zm440-160-55-58 102-102H360v-80h327L585-622l55-58 200 200-200 200Z" />
-                </svg><a href="logout.php">Logout</a></li>
-        </ul>
-    </nav>
+    <article class="kpi rise" style="animation-delay:.1s">
+        <span class="kpi-ico tone-red"><?= icon('box') ?></span>
+        <div class="kpi-body">
+            <p class="kpi-label">Out of stock</p>
+            <p class="kpi-value mono-num"><?= number_format($outStock) ?></p>
+            <p class="kpi-foot">Needs restocking</p>
+        </div>
+    </article>
 
-    <main class="dashboard">
-        <div class="dashboard-header">
-            <h1>Hello, <span><?= $_SESSION['username'] ?? 'User'; ?></span> 👋</h1>
-            <p><?= date('l, d F Y'); ?></p>
+    <article class="kpi rise" style="animation-delay:.15s">
+        <span class="kpi-ico tone-green"><?= icon('clock') ?></span>
+        <div class="kpi-body">
+            <p class="kpi-label">Last update</p>
+            <p class="kpi-value kpi-value-sm">
+                <?= $latestItem ? e(date('d M Y', strtotime($latestItem['Tanggal_Pembaruan']))) : '—' ?>
+            </p>
+            <p class="kpi-foot"><?= $latestItem ? e(date('H:i', strtotime($latestItem['Tanggal_Pembaruan']))) : 'No activity yet' ?></p>
+        </div>
+    </article>
+</section>
+
+<div class="dash-grid">
+    <section class="section mt-0" aria-labelledby="recent-title">
+        <div class="section-head">
+            <h2 id="recent-title">Recently updated</h2>
+            <a class="link-arrow" href="inventory.php">View all <?= icon('arrow-up') ?></a>
         </div>
 
-        <section class="summary-cards">
-            <div class="card">
-                <h2>Total Items</h2>
-                <p><?= $total; ?></p>
+        <?php if ($recentItems): ?>
+            <div class="table-card">
+                <div class="table-scroll">
+                    <table class="data table-recent">
+                        <thead>
+                            <tr>
+                                <th>Item</th>
+                                <th>Category</th>
+                                <th>Quantity</th>
+                                <th>Updated</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($recentItems as $row): ?>
+                                <tr>
+                                    <td class="cell-strong"><?= e($row['Nama_Barang']) ?></td>
+                                    <td><span class="tag"><?= e($row['Kategori']) ?></span></td>
+                                    <td class="mono-num"><?= (int) $row['Jumlah_Barang'] ?> <?= e($row['Satuan']) ?></td>
+                                    <td class="muted nowrap"><?= e(date('d M, H:i', strtotime($row['Tanggal_Pembaruan']))) ?></td>
+                                    <td><?= stock_badge((int) $row['Jumlah_Barang']) ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
             </div>
-            <div class="card">
-                <h2>Low Stock</h2>
-                <p><?= $lowStock; ?></p>
-            </div>
-            <div class="card">
-                <h2>Latest Changed</h2>
-                <p><?= $latestItem ? "{$latestItem['Nama_Barang']} ({$latestItem['Jumlah_Barang']} {$latestItem['Satuan']})" : '-'; ?>
-                </p>
-            </div>
-            <div class="card">
-                <h2>Last Updated</h2>
-                <p><?= $lastUpdate; ?></p>
-            </div>
-        </section>
+        <?php else: ?>
+            <?= empty_state(
+                'No items yet',
+                'Add your first item and SIGMA will start tracking quantities for you.',
+                'box',
+                '<a class="btn" href="additem.php">' . icon('plus') . 'Add your first item</a>'
+            ) ?>
+        <?php endif; ?>
+    </section>
 
-        <section class="recent-updates">
-            <h2>Recent Items</h2>
-            <table>
-                <thead>
-                    <tr>
-                        <th>Item Name</th>
-                        <th>Category</th>
-                        <th>Quantity</th>
-                        <th>Unit</th>
-                        <th>Update Date</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php while ($row = $recentQuery->fetch_assoc()): ?>
-                        <tr>
-                            <td><?= $row['Nama_Barang']; ?></td>
-                            <td><?= $row['Kategori']; ?></td>
-                            <td><?= $row['Jumlah_Barang']; ?></td>
-                            <td><?= $row['Satuan']; ?></td>
-                            <td><?= $row['Tanggal_Pembaruan']; ?></td>
-                        </tr>
-                    <?php endwhile; ?>
-                </tbody>
-            </table>
-        </section>
-    </main>
-</body>
-</html>
+    <aside class="section mt-0" aria-labelledby="attention-title">
+        <div class="section-head">
+            <h2 id="attention-title">Needs attention</h2>
+            <span class="hint">Under 10 units</span>
+        </div>
+
+        <div class="card attention-card">
+            <?php if ($attentionItems): ?>
+                <ul class="attention-list">
+                    <?php foreach ($attentionItems as $item): ?>
+                        <li>
+                            <span class="dot <?= (int) $item['Jumlah_Barang'] === 0 ? 'dot-red' : 'dot-amber' ?>"></span>
+                            <div class="attention-main">
+                                <strong><?= e($item['Nama_Barang']) ?></strong>
+                                <span><?= e($item['Kategori']) ?></span>
+                            </div>
+                            <span class="attention-qty mono-num"><?= (int) $item['Jumlah_Barang'] ?> <?= e($item['Satuan']) ?></span>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
+                <a class="attention-foot" href="update.php">Restock now <?= icon('arrow-up') ?></a>
+            <?php else: ?>
+                <div class="all-good">
+                    <span class="tone-green"><?= icon('check') ?></span>
+                    <p><strong>All stock healthy</strong><br>Nothing is running low right now.</p>
+                </div>
+            <?php endif; ?>
+        </div>
+    </aside>
+</div>
+
+<?php render_foot(); ?>
